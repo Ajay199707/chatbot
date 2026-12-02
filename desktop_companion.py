@@ -61,6 +61,8 @@ from character_painters import (
 import system_tools
 import task_manager
 import memory_manager
+import chat_sessions
+import voice_input
 
 
 def play_alert_sound(kind: str = "reminder", enabled: bool = True) -> None:
@@ -271,17 +273,79 @@ class TextToSpeechManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._is_speaking = False
+        self._is_paused = False
+        self._speed = 1.0
+        self._current_alias: Optional[str] = None
         self._session_id = 0
         self._active_files: List[str] = []
 
     def is_speaking(self) -> bool:
         return self._is_speaking
 
+    def is_paused(self) -> bool:
+        return self._is_speaking and self._is_paused
+
+    def get_speed(self) -> float:
+        return self._speed
+
+    def set_speed(self, speed: float) -> None:
+        try:
+            val = float(speed)
+        except Exception:
+            val = 1.0
+        self._speed = max(0.5, min(2.0, val))
+
+    @staticmethod
+    def _format_speed_rate(speed: float, base_rate: str = "+0%") -> str:
+        """Convert multiplier (e.g., 1.25) into Edge-TTS percentage rate string."""
+        pct = int(round((speed - 1.0) * 100))
+        if pct == 0:
+            return base_rate
+        return f"+{pct}%" if pct > 0 else f"{pct}%"
+
+    def pause(self) -> bool:
+        """Pause current speech playback if playing."""
+        if not self._is_speaking or self._is_paused:
+            return self._is_paused
+        alias = self._current_alias
+        if sys.platform == "win32" and alias:
+            try:
+                ctypes.windll.winmm.mciSendStringW(f"pause {alias}", None, 0, None)
+                self._is_paused = True
+                return True
+            except Exception:
+                pass
+        return False
+
+    def resume(self) -> bool:
+        """Resume paused speech playback."""
+        if not self._is_speaking or not self._is_paused:
+            return False
+        alias = self._current_alias
+        if sys.platform == "win32" and alias:
+            try:
+                ctypes.windll.winmm.mciSendStringW(f"resume {alias}", None, 0, None)
+                self._is_paused = False
+                return True
+            except Exception:
+                pass
+        return False
+
+    def toggle_pause(self) -> bool:
+        """Toggle between paused and playing. Returns True if now paused."""
+        if self._is_paused:
+            self.resume()
+            return False
+        self.pause()
+        return self._is_paused
+
     def stop(self) -> None:
         """Immediately stop any current speech playback and clean up all resources."""
         with self._lock:
             self._session_id += 1
             self._is_speaking = False
+            self._is_paused = False
+            self._current_alias = None
 
         if sys.platform == "win32":
             try:
@@ -346,6 +410,7 @@ class TextToSpeechManager:
         text: str,
         character_id: str = "lumi",
         voice_override: str = "auto",
+        speed: Optional[float] = None,
         on_started: Optional[Any] = None,
         on_finished: Optional[Any] = None,
     ) -> None:
@@ -355,13 +420,16 @@ class TextToSpeechManager:
         if not clean:
             return
 
+        if speed is not None:
+            self.set_speed(speed)
+
         with self._lock:
             self._session_id += 1
             my_session = self._session_id
 
         clean_cid = (character_id or "lumi").strip().lower()
         clean_override = (voice_override or "auto").strip()
-        voice, pitch, rate = self.resolve_voice_and_prosody(clean, character_id=clean_cid, voice_override=clean_override)
+        voice, pitch, base_rate = self.resolve_voice_and_prosody(clean, character_id=clean_cid, voice_override=clean_override)
 
         chunks = split_text_into_speech_chunks(clean, max_chunk_len=180)
         if not chunks:
@@ -377,7 +445,8 @@ class TextToSpeechManager:
                     return None
                 out_path = os.path.join(tempfile.gettempdir(), f"ai_tts_{my_session}_{idx}_{uuid.uuid4().hex[:6]}.mp3")
                 try:
-                    comm = edge_tts.Communicate(chunk_text, voice, pitch=pitch, rate=rate)
+                    eff_rate = self._format_speed_rate(self._speed, base_rate=base_rate)
+                    comm = edge_tts.Communicate(chunk_text, voice, pitch=pitch, rate=eff_rate)
                     comm.save_sync(out_path)
                     if os.path.isfile(out_path) and os.path.getsize(out_path) > 400:
                         self._active_files.append(out_path)
@@ -422,19 +491,24 @@ class TextToSpeechManager:
                     if mci:
                         alias = f"tts_{my_session}_{idx}"
                         try:
+                            self._current_alias = alias
                             mci(f'open "{current_file}" type mpegvideo alias {alias}', None, 0, None)
                             mci(f"play {alias}", None, 0, None)
 
                             buf = ctypes.create_unicode_buffer(64)
                             while self._session_id == my_session:
                                 time.sleep(0.05)
+                                if self._is_paused:
+                                    continue
                                 mci(f"status {alias} mode", buf, 64, None)
-                                if buf.value != "playing":
+                                if buf.value not in ("playing", "paused"):
                                     break
 
+                            self._current_alias = None
                             mci(f"stop {alias}", None, 0, None)
                             mci(f"close {alias}", None, 0, None)
                         except Exception:
+                            self._current_alias = None
                             pass
                     else:
                         time.sleep(0.05)
@@ -1078,6 +1152,9 @@ class CharacterConfig:
     tts_enabled: bool = True
     tts_voice: str = "auto"
     tts_auto_narrate: bool = False
+    tts_speed: float = 1.0
+    voice_input_language: str = "auto"
+    voice_auto_send: bool = False
     cricket_ticker_enabled: bool = True
     cricket_ticker_match_id: str = ""
     cricket_ticker_team_filter: str = ""
@@ -3193,6 +3270,15 @@ class ChatPopupWindow(QtWidgets.QWidget):
     briefing_requested = QtCore.Signal()
     voice_toggled = QtCore.Signal(bool)
     narrate_requested = QtCore.Signal(str, object)
+    narrate_pause_toggled = QtCore.Signal()
+    narrate_stop_requested = QtCore.Signal()
+    narrate_speed_changed = QtCore.Signal(float)
+    mic_toggled = QtCore.Signal()
+    new_chat_requested = QtCore.Signal()
+    session_selected = QtCore.Signal(str)
+    session_renamed = QtCore.Signal(str, str)
+    session_deleted = QtCore.Signal(str)
+    session_search_changed = QtCore.Signal(str)
 
     def __init__(self, config: CharacterConfig):
         super().__init__(
@@ -3278,6 +3364,19 @@ class ChatPopupWindow(QtWidgets.QWidget):
         self._pin_btn.toggled.connect(self._on_pin_toggled)
         hbox.addWidget(self._pin_btn)
 
+        self._chats_btn = QtWidgets.QPushButton("💬")
+        self._chats_btn.setCheckable(True)
+        self._chats_btn.setFixedWidth(28)
+        self._chats_btn.setToolTip("Saved Chats & History")
+        self._chats_btn.toggled.connect(self._on_chats_drawer_toggled)
+        hbox.addWidget(self._chats_btn)
+
+        new_chat_btn = QtWidgets.QPushButton("＋")
+        new_chat_btn.setFixedWidth(26)
+        new_chat_btn.setToolTip("Start a New Chat")
+        new_chat_btn.clicked.connect(self.new_chat_requested.emit)
+        hbox.addWidget(new_chat_btn)
+
         self._voice_btn = QtWidgets.QPushButton("🔊")
         self._voice_btn.setToolTip("Toggle Neural Voice Output (Edge-TTS)")
         self._voice_btn.setCheckable(True)
@@ -3302,6 +3401,62 @@ class ChatPopupWindow(QtWidgets.QWidget):
         close_btn.clicked.connect(self.hide_animated)
         hbox.addWidget(close_btn)
         root.addWidget(self._header)
+
+        # Collapsible Saved Chats Drawer
+        self._sessions_drawer = QtWidgets.QFrame()
+        self._sessions_drawer.setVisible(False)
+        self._sessions_drawer.setStyleSheet(
+            "QFrame { background: rgba(15, 23, 42, 0.96); border: 1px solid #334155; border-radius: 10px; }"
+        )
+        sd_layout = QtWidgets.QVBoxLayout(self._sessions_drawer)
+        sd_layout.setContentsMargins(8, 8, 8, 8)
+        sd_layout.setSpacing(6)
+
+        sd_top = QtWidgets.QHBoxLayout()
+        sd_top.setSpacing(6)
+        self._session_search_edit = QtWidgets.QLineEdit()
+        self._session_search_edit.setPlaceholderText("Search saved chats...")
+        self._session_search_edit.setStyleSheet(
+            "QLineEdit { background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 4px 8px; font-size: 11px; }"
+        )
+        self._session_search_edit.textChanged.connect(self.session_search_changed.emit)
+        sd_top.addWidget(self._session_search_edit, 1)
+
+        sd_new_btn = QtWidgets.QPushButton("+ New")
+        sd_new_btn.setStyleSheet(
+            "QPushButton { background: #2563eb; color: #ffffff; border: none; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: bold; } "
+            "QPushButton:hover { background: #1d4ed8; }"
+        )
+        sd_new_btn.clicked.connect(self.new_chat_requested.emit)
+        sd_top.addWidget(sd_new_btn)
+        sd_layout.addLayout(sd_top)
+
+        self._sessions_list = QtWidgets.QListWidget()
+        self._sessions_list.setMaximumHeight(165)
+        self._sessions_list.setStyleSheet(
+            "QListWidget { background: #0f172a; color: #e2e8f0; border: 1px solid #1e293b; border-radius: 6px; font-size: 11px; outline: none; } "
+            "QListWidget::item { padding: 6px 8px; border-bottom: 1px solid rgba(51,65,85,0.4); } "
+            "QListWidget::item:selected { background: rgba(37, 99, 235, 0.35); color: #ffffff; border-left: 3px solid #38bdf8; } "
+            "QListWidget::item:hover { background: rgba(51, 65, 85, 0.45); }"
+        )
+        self._sessions_list.itemDoubleClicked.connect(self._on_session_item_activated)
+        sd_layout.addWidget(self._sessions_list)
+
+        sd_actions = QtWidgets.QHBoxLayout()
+        sd_actions.setSpacing(6)
+        sd_open_btn = QtWidgets.QPushButton("Open")
+        sd_open_btn.clicked.connect(self._on_open_selected_session)
+        sd_rename_btn = QtWidgets.QPushButton("Rename")
+        sd_rename_btn.clicked.connect(self._on_rename_selected_session)
+        sd_del_btn = QtWidgets.QPushButton("Delete")
+        sd_del_btn.setStyleSheet("QPushButton { color: #fca5a5; } QPushButton:hover { background: #7f1d1d; color: #ffffff; }")
+        sd_del_btn.clicked.connect(self._on_delete_selected_session)
+        sd_actions.addWidget(sd_open_btn)
+        sd_actions.addWidget(sd_rename_btn)
+        sd_actions.addStretch(1)
+        sd_actions.addWidget(sd_del_btn)
+        sd_layout.addLayout(sd_actions)
+        root.addWidget(self._sessions_drawer)
 
         # Floating toast notification (e.g. "Code copied!")
         self._toast_lbl = QtWidgets.QLabel()
@@ -3459,9 +3614,51 @@ class ChatPopupWindow(QtWidgets.QWidget):
         att_layout.addWidget(clear_att_btn)
         root.addWidget(self._attachment_bar)
 
+        # Narration Player Bar (shown when narrating)
+        self._narration_bar = QtWidgets.QFrame()
+        self._narration_bar.setVisible(False)
+        self._narration_bar.setStyleSheet(
+            "QFrame { background: rgba(30, 41, 59, 0.96); border: 1px solid #3b82f6; border-radius: 8px; }"
+        )
+        nb_row = QtWidgets.QHBoxLayout(self._narration_bar)
+        nb_row.setContentsMargins(8, 4, 8, 4)
+        nb_row.setSpacing(6)
+        self._narr_status_lbl = QtWidgets.QLabel("🔊 Narrating...")
+        self._narr_status_lbl.setStyleSheet("color: #93c5fd; font-size: 11px; font-weight: bold; background: transparent; border: none;")
+        nb_row.addWidget(self._narr_status_lbl, 1)
+
+        self._narr_pause_btn = QtWidgets.QPushButton("⏸ Pause")
+        self._narr_pause_btn.setStyleSheet(
+            "QPushButton { background: #1d4ed8; color: #ffffff; border: none; border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: bold; } "
+            "QPushButton:hover { background: #2563eb; }"
+        )
+        self._narr_pause_btn.clicked.connect(self.narrate_pause_toggled.emit)
+        nb_row.addWidget(self._narr_pause_btn)
+
+        cur_spd = float(getattr(self._config, "tts_speed", 1.0) or 1.0)
+        self._narr_speed_options = [0.85, 1.0, 1.25, 1.5]
+        self._narr_speed = cur_spd if cur_spd in self._narr_speed_options else 1.0
+        self._narr_speed_btn = QtWidgets.QPushButton(f"{self._narr_speed:.2g}x")
+        self._narr_speed_btn.setToolTip("Cycle narration playback speed")
+        self._narr_speed_btn.setStyleSheet(
+            "QPushButton { background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: bold; } "
+            "QPushButton:hover { background: #475569; }"
+        )
+        self._narr_speed_btn.clicked.connect(self._cycle_narration_speed)
+        nb_row.addWidget(self._narr_speed_btn)
+
+        self._narr_stop_btn = QtWidgets.QPushButton("⏹ Stop")
+        self._narr_stop_btn.setStyleSheet(
+            "QPushButton { background: #b91c1c; color: #ffffff; border: none; border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: bold; } "
+            "QPushButton:hover { background: #dc2626; }"
+        )
+        self._narr_stop_btn.clicked.connect(self.narrate_stop_requested.emit)
+        nb_row.addWidget(self._narr_stop_btn)
+        root.addWidget(self._narration_bar)
+
         # Input row
         input_row = QtWidgets.QHBoxLayout()
-        input_row.setSpacing(8)
+        input_row.setSpacing(6)
         self._input = PromptInputBox()
         self._input.setFixedHeight(62)
         self._input.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -3469,6 +3666,17 @@ class ChatPopupWindow(QtWidgets.QWidget):
         self._input.setPlaceholderText("Ask anything... (Enter to send, Shift+Enter newline)")
         self._input.submit_requested.connect(self._on_send_clicked)
         input_row.addWidget(self._input, 1)
+
+        # Mic voice input button
+        self._mic_btn = QtWidgets.QPushButton("🎙️")
+        self._mic_btn.setFixedSize(36, 32)
+        self._mic_btn.setToolTip("Voice Input (English / Tamil) — Ctrl+Shift+M")
+        self._mic_btn.setStyleSheet(
+            "QPushButton { background: #1e293b; color: #38bdf8; border: 1px solid #0284c7; border-radius: 8px; font-size: 14px; } "
+            "QPushButton:hover { background: #0284c7; color: #ffffff; }"
+        )
+        self._mic_btn.clicked.connect(self.mic_toggled.emit)
+        input_row.addWidget(self._mic_btn)
 
         # Snip camera button
         snip_cam_btn = QtWidgets.QPushButton("📸")
@@ -3502,6 +3710,121 @@ class ChatPopupWindow(QtWidgets.QWidget):
     def _on_voice_toggled(self, checked: bool) -> None:
         self._voice_btn.setText("🔊" if checked else "🔇")
         self.voice_toggled.emit(checked)
+
+    def _on_chats_drawer_toggled(self, checked: bool) -> None:
+        self._sessions_drawer.setVisible(checked)
+        if checked:
+            self.session_search_changed.emit(self._session_search_edit.text())
+
+    def close_chats_drawer(self) -> None:
+        self._chats_btn.setChecked(False)
+        self._sessions_drawer.setVisible(False)
+
+    def populate_sessions(self, sessions: List[Any], active_id: str) -> None:
+        self._sessions_list.clear()
+        for meta in sessions:
+            title = getattr(meta, "title", "Chat")
+            cnt = getattr(meta, "message_count", 0)
+            sid = getattr(meta, "id", "")
+            prefix = "● " if sid == active_id else "  "
+            item = QtWidgets.QListWidgetItem(f"{prefix}{title}  ({cnt} msgs)")
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, sid)
+            item.setToolTip(getattr(meta, "preview", "") or title)
+            self._sessions_list.addItem(item)
+            if sid == active_id:
+                self._sessions_list.setCurrentItem(item)
+
+    def _selected_session_id(self) -> Optional[str]:
+        item = self._sessions_list.currentItem()
+        if item is None:
+            return None
+        return str(item.data(QtCore.Qt.ItemDataRole.UserRole) or "").strip() or None
+
+    def _on_session_item_activated(self, item: QtWidgets.QListWidgetItem) -> None:
+        sid = str(item.data(QtCore.Qt.ItemDataRole.UserRole) or "").strip()
+        if sid:
+            self.session_selected.emit(sid)
+            self.close_chats_drawer()
+
+    def _on_open_selected_session(self) -> None:
+        sid = self._selected_session_id()
+        if sid:
+            self.session_selected.emit(sid)
+            self.close_chats_drawer()
+
+    def _on_rename_selected_session(self) -> None:
+        sid = self._selected_session_id()
+        if not sid:
+            return
+        cur_item = self._sessions_list.currentItem()
+        cur_txt = cur_item.text().lstrip("● ").split("  (")[0] if cur_item else ""
+        new_title, ok = QtWidgets.QInputDialog.getText(
+            self, "Rename Chat", "New chat title:", text=cur_txt
+        )
+        if ok and new_title.strip():
+            self.session_renamed.emit(sid, new_title.strip())
+
+    def _on_delete_selected_session(self) -> None:
+        sid = self._selected_session_id()
+        if sid:
+            self.session_deleted.emit(sid)
+
+    def _cycle_narration_speed(self) -> None:
+        opts = self._narr_speed_options
+        try:
+            idx = opts.index(self._narr_speed)
+            self._narr_speed = opts[(idx + 1) % len(opts)]
+        except ValueError:
+            self._narr_speed = 1.0
+        self._narr_speed_btn.setText(f"{self._narr_speed:.2g}x")
+        self.narrate_speed_changed.emit(self._narr_speed)
+
+    def set_narration_bar_state(self, active: bool, paused: bool = False) -> None:
+        self._narration_bar.setVisible(active)
+        if active:
+            if paused:
+                self._narr_status_lbl.setText("⏸ Narration Paused")
+                self._narr_pause_btn.setText("▶ Resume")
+            else:
+                self._narr_status_lbl.setText("🔊 Narrating...")
+                self._narr_pause_btn.setText("⏸ Pause")
+
+    def set_mic_state(self, state: str) -> None:
+        if state == "listening":
+            self._mic_btn.setText("⏹")
+            self._mic_btn.setToolTip("Stop recording & transcribe")
+            self._mic_btn.setStyleSheet(
+                "QPushButton { background: #dc2626; color: #ffffff; border: 1px solid #f87171; border-radius: 8px; font-size: 14px; font-weight: bold; } "
+                "QPushButton:hover { background: #b91c1c; }"
+            )
+            self.set_status("Listening... Speak now")
+        elif state == "transcribing":
+            self._mic_btn.setText("⏳")
+            self._mic_btn.setEnabled(False)
+            self.set_status("Transcribing speech...")
+        else:
+            self._mic_btn.setEnabled(True)
+            self._mic_btn.setText("🎙️")
+            self._mic_btn.setToolTip("Voice Input (English / Tamil) — Ctrl+Shift+M")
+            self._mic_btn.setStyleSheet(
+                "QPushButton { background: #1e293b; color: #38bdf8; border: 1px solid #0284c7; border-radius: 8px; font-size: 14px; } "
+                "QPushButton:hover { background: #0284c7; color: #ffffff; }"
+            )
+            self.set_status("Ready")
+
+    def insert_transcribed_text(self, text: str, auto_send: bool = False) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        existing = self._input.toPlainText().strip()
+        combined = f"{existing} {clean}".strip() if existing else clean
+        self._input.setPlainText(combined)
+        cursor = self._input.textCursor()
+        cursor.movePosition(QtGui.QTextCursor.MoveOperation.End)
+        self._input.setTextCursor(cursor)
+        self._input.setFocus()
+        if auto_send:
+            self._on_send_clicked()
 
     def is_pinned(self) -> bool:
         return self._pinned
@@ -5279,6 +5602,23 @@ class SettingsDialog(QtWidgets.QDialog):
         tts_row.addWidget(test_voice_btn)
         wake_layout.addLayout(tts_row)
 
+        mic_row = QtWidgets.QHBoxLayout()
+        mic_row.setSpacing(8)
+        mic_row.addWidget(QtWidgets.QLabel("Voice Input Language:"))
+        self._voice_lang_combo = QtWidgets.QComboBox()
+        self._voice_lang_combo.addItem("Auto-detect (English / Tamil)", "auto")
+        self._voice_lang_combo.addItem("English", "en")
+        self._voice_lang_combo.addItem("Tamil (தமிழ்)", "ta")
+        cur_vl = getattr(self._config, "voice_input_language", "auto")
+        vl_idx = self._voice_lang_combo.findData(cur_vl)
+        if vl_idx >= 0:
+            self._voice_lang_combo.setCurrentIndex(vl_idx)
+        mic_row.addWidget(self._voice_lang_combo, 1)
+        self._voice_auto_send_chk = QtWidgets.QCheckBox("Auto-send after speaking")
+        self._voice_auto_send_chk.setChecked(bool(getattr(self._config, "voice_auto_send", False)))
+        mic_row.addWidget(self._voice_auto_send_chk)
+        wake_layout.addLayout(mic_row)
+
         self._cricket_ticker_chk = QtWidgets.QCheckBox(
             "Show Docked Live Cricket Score Ticker beside character"
         )
@@ -5912,6 +6252,10 @@ class SettingsDialog(QtWidgets.QDialog):
             self._config.tts_auto_narrate = self._tts_auto_narrate_chk.isChecked()
         if hasattr(self, "_tts_voice_combo"):
             self._config.tts_voice = self._tts_voice_combo.currentData() or "auto"
+        if hasattr(self, "_voice_lang_combo"):
+            self._config.voice_input_language = self._voice_lang_combo.currentData() or "auto"
+        if hasattr(self, "_voice_auto_send_chk"):
+            self._config.voice_auto_send = self._voice_auto_send_chk.isChecked()
         if hasattr(self, "_cricket_ticker_chk"):
             self._config.cricket_ticker_enabled = self._cricket_ticker_chk.isChecked()
         if hasattr(self, "_cricket_team_edit"):
@@ -7565,10 +7909,16 @@ class DesktopCompanionApp(QtCore.QObject):
         )
 
         self._tts_manager = TextToSpeechManager()
+        self._tts_manager.set_speed(getattr(config, "tts_speed", 1.0))
         global _GLOBAL_TTS_MANAGER
         _GLOBAL_TTS_MANAGER = self._tts_manager
         self._active_narrate_btn: Optional[QtWidgets.QPushButton] = None
         self._prompt_requested_narration: bool = False
+        self._voice_input = voice_input.VoiceInputManager(model_size="small")
+        self._session_manager = chat_sessions.ChatSessionManager(
+            _resolve_history_file().parent / "chat_sessions",
+            legacy_history_file=_resolve_history_file(),
+        )
 
         self.character = CharacterWidget(config)
         self.wakeup_bubble = WakeupBubbleWidget(config.character_name)
@@ -7625,6 +7975,18 @@ class DesktopCompanionApp(QtCore.QObject):
         self.popup.enable_web_tools_requested.connect(lambda: self.toggle_web_tools(True))
         self.popup.voice_toggled.connect(self._on_popup_voice_toggled)
         self.popup.narrate_requested.connect(self._on_narrate_requested)
+        self.popup.narrate_pause_toggled.connect(self._on_narrate_pause_toggled)
+        self.popup.narrate_stop_requested.connect(self._on_narrate_stop_requested)
+        self.popup.narrate_speed_changed.connect(self._on_narrate_speed_changed)
+        self.popup.mic_toggled.connect(self._on_mic_toggled)
+        self.popup.new_chat_requested.connect(self._on_new_chat_requested)
+        self.popup.session_selected.connect(self._on_session_selected)
+        self.popup.session_renamed.connect(self._on_session_renamed)
+        self.popup.session_deleted.connect(self._on_session_deleted)
+        self.popup.session_search_changed.connect(self._on_session_search_changed)
+
+        self._mic_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Shift+M"), self.popup)
+        self._mic_shortcut.activated.connect(self._on_mic_toggled)
 
         # Alert popup & tasks dialog
         self._alert_popup: Optional[AlertNotificationPopup] = None
@@ -8404,54 +8766,110 @@ class DesktopCompanionApp(QtCore.QObject):
                     "content": m.content,
                     "thoughts": getattr(m, "thoughts", "") or "",
                 })
+            if hasattr(self, "_session_manager"):
+                sid = self._session_manager.get_active_session_id()
+                self._session_manager.save_messages(sid, records, auto_title=True)
+                self._refresh_sessions_ui()
             hist_path = _resolve_history_file()
             hist_path.parent.mkdir(parents=True, exist_ok=True)
             hist_path.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
 
+    def _load_session_into_ui(self, session_id: str, announce: str = "") -> None:
+        if not hasattr(self, "_session_manager"):
+            return
+        records = self._session_manager.load_messages(session_id)
+        with self._bot_lock:
+            self._bot.reset_history()
+            self.popup.clear_messages()
+            count = 0
+            for item in records:
+                role = item.get("role", "user")
+                content = item.get("content", "")
+                thoughts = item.get("thoughts", "")
+                if not content:
+                    continue
+                self._bot.history.append(chatbot.Message(role=role, content=content, thoughts=thoughts))
+                if role == "user":
+                    self.popup.add_user_message(content)
+                elif role == "assistant":
+                    self.popup.add_assistant_message(content)
+                count += 1
+        if announce:
+            self.popup.add_system_note(announce)
+        elif count > 0:
+            meta = self._session_manager.get_session(session_id)
+            title = meta.title if meta else "Saved Chat"
+            self.popup.add_system_note(f"Loaded '{title}' ({count} messages).")
+        else:
+            self.popup.add_system_note("Started a fresh conversation.")
+        self._refresh_sessions_ui()
+
+    def _refresh_sessions_ui(self, query: str = "") -> None:
+        if not hasattr(self, "_session_manager"):
+            return
+        sessions = self._session_manager.list_sessions(query=query)
+        active_id = self._session_manager.get_active_session_id()
+        self.popup.populate_sessions(sessions, active_id)
+
     def _load_chat_history(self) -> None:
         if not getattr(self._config, "persist_chat_history", True):
             return
-        hist_path = _resolve_history_file()
-        if not hist_path.is_file():
-            return
         try:
-            raw = json.loads(hist_path.read_text(encoding="utf-8"))
-            if not isinstance(raw, list) or not raw:
+            if hasattr(self, "_session_manager"):
+                active_id = self._session_manager.get_active_session_id()
+                records = self._session_manager.load_messages(active_id)
+                if records:
+                    self._load_session_into_ui(active_id, announce=f"Resumed conversation ({len(records)} messages).")
+                else:
+                    self._refresh_sessions_ui()
                 return
-            count = 0
-            with self._bot_lock:
-                for item in raw:
-                    if not isinstance(item, dict):
-                        continue
-                    role = str(item.get("role", "user")).strip()
-                    content = str(item.get("content", "")).strip()
-                    thoughts = str(item.get("thoughts", "")).strip()
-                    if not content:
-                        continue
-                    msg = chatbot.Message(role=role, content=content, thoughts=thoughts)
-                    self._bot.history.append(msg)
-                    if role == "user":
-                        self.popup.add_user_message(content)
-                    elif role == "assistant":
-                        self.popup.add_assistant_message(content)
-                    count += 1
-            if count > 0:
-                self.popup.add_system_note(f"Resumed previous conversation ({count} messages).")
         except Exception:
             pass
 
+    def _on_new_chat_requested(self) -> None:
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            return
+        self._on_narrate_stop_requested()
+        self._save_chat_history()
+        meta = self._session_manager.create_session("New Chat")
+        self._load_session_into_ui(meta.id, announce="Started a new chat.")
+        self.popup.close_chats_drawer()
+
+    def _on_session_selected(self, session_id: str) -> None:
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            return
+        if session_id == self._session_manager.get_active_session_id():
+            return
+        self._on_narrate_stop_requested()
+        self._save_chat_history()
+        self._session_manager.set_active_session_id(session_id)
+        self._load_session_into_ui(session_id)
+
+    def _on_session_renamed(self, session_id: str, new_title: str) -> None:
+        if self._session_manager.rename_session(session_id, new_title):
+            self._refresh_sessions_ui(self.popup._session_search_edit.text())
+
+    def _on_session_deleted(self, session_id: str) -> None:
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            return
+        new_active = self._session_manager.delete_session(session_id)
+        self._load_session_into_ui(new_active)
+
+    def _on_session_search_changed(self, query: str) -> None:
+        self._refresh_sessions_ui(query)
+
     def clear_conversation(self) -> None:
-        if hasattr(self, "_tts_manager"):
-            self._tts_manager.stop()
-        if self._active_narrate_btn is not None:
-            self._reset_narrate_btn(self._active_narrate_btn)
-            self._active_narrate_btn = None
+        self._on_narrate_stop_requested()
         if self._worker_thread is not None and self._worker_thread.isRunning():
             return
         with self._bot_lock:
             self._bot.reset_history()
+        if hasattr(self, "_session_manager"):
+            sid = self._session_manager.get_active_session_id()
+            self._session_manager.save_messages(sid, [], auto_title=False)
+            self._refresh_sessions_ui()
         hist_path = _resolve_history_file()
         if hist_path.exists():
             try:
@@ -8579,11 +8997,12 @@ class DesktopCompanionApp(QtCore.QObject):
                 final_text,
                 character_id=getattr(self._config, "character_id", "lumi"),
                 voice_override=getattr(self._config, "tts_voice", "auto"),
+                speed=getattr(self._config, "tts_speed", 1.0),
                 on_started=lambda: QtCore.QMetaObject.invokeMethod(
-                    self.character, "set_state", QtCore.Qt.ConnectionType.QueuedConnection, QtCore.Q_ARG(str, "talking")
+                    self, "_on_narration_started", QtCore.Qt.ConnectionType.QueuedConnection
                 ),
                 on_finished=lambda: QtCore.QMetaObject.invokeMethod(
-                    self.character, "set_state", QtCore.Qt.ConnectionType.QueuedConnection, QtCore.Q_ARG(str, "idle")
+                    self, "_on_narration_finished", QtCore.Qt.ConnectionType.QueuedConnection
                 ),
             )
 
@@ -8616,13 +9035,10 @@ class DesktopCompanionApp(QtCore.QObject):
 
         def _on_speech_started():
             QtCore.QMetaObject.invokeMethod(
-                self.character, "set_state", QtCore.Qt.ConnectionType.QueuedConnection, QtCore.Q_ARG(str, "talking")
+                self, "_on_narration_started", QtCore.Qt.ConnectionType.QueuedConnection
             )
 
         def _on_speech_finished():
-            QtCore.QMetaObject.invokeMethod(
-                self.character, "set_state", QtCore.Qt.ConnectionType.QueuedConnection, QtCore.Q_ARG(str, "idle")
-            )
             QtCore.QMetaObject.invokeMethod(
                 self, "_on_narration_finished", QtCore.Qt.ConnectionType.QueuedConnection
             )
@@ -8631,15 +9047,101 @@ class DesktopCompanionApp(QtCore.QObject):
             text,
             character_id=getattr(self._config, "character_id", "lumi"),
             voice_override=getattr(self._config, "tts_voice", "auto"),
+            speed=getattr(self._config, "tts_speed", 1.0),
             on_started=_on_speech_started,
             on_finished=_on_speech_finished,
         )
 
     @QtCore.Slot()
+    def _on_narration_started(self) -> None:
+        self.character.set_state("talking")
+        self.popup.set_narration_bar_state(active=True, paused=False)
+
+    @QtCore.Slot()
     def _on_narration_finished(self) -> None:
+        self.character.set_state("idle")
+        self.popup.set_narration_bar_state(active=False, paused=False)
         if self._active_narrate_btn is not None:
             self._reset_narrate_btn(self._active_narrate_btn)
             self._active_narrate_btn = None
+
+    def _on_narrate_pause_toggled(self) -> None:
+        if not hasattr(self, "_tts_manager") or not self._tts_manager.is_speaking():
+            return
+        paused = self._tts_manager.toggle_pause()
+        self.character.set_state("idle" if paused else "talking")
+        self.popup.set_narration_bar_state(active=True, paused=paused)
+
+    def _on_narrate_stop_requested(self) -> None:
+        if hasattr(self, "_tts_manager"):
+            self._tts_manager.stop()
+        self.character.set_state("idle")
+        self.popup.set_narration_bar_state(active=False, paused=False)
+        if self._active_narrate_btn is not None:
+            self._reset_narrate_btn(self._active_narrate_btn)
+            self._active_narrate_btn = None
+
+    def _on_narrate_speed_changed(self, speed: float) -> None:
+        self._config.tts_speed = float(speed)
+        self._config.save()
+        if hasattr(self, "_tts_manager"):
+            self._tts_manager.set_speed(speed)
+        self.popup.show_toast(f"Narration speed: {speed:.2g}x")
+
+    def _on_mic_toggled(self) -> None:
+        if not hasattr(self, "_voice_input"):
+            return
+        if self._voice_input.is_recording():
+            self._stop_and_transcribe_mic()
+            return
+
+        if hasattr(self, "_tts_manager") and self._tts_manager.is_speaking():
+            self._on_narrate_stop_requested()
+
+        err = self._voice_input.start_recording(
+            on_auto_stop=lambda: QtCore.QMetaObject.invokeMethod(
+                self, "_on_mic_auto_stop", QtCore.Qt.ConnectionType.QueuedConnection
+            ),
+        )
+        if err:
+            self.popup.show_toast(err)
+            return
+        self.popup.set_mic_state("listening")
+        self.character.set_state("thinking")
+
+    @QtCore.Slot()
+    def _on_mic_auto_stop(self) -> None:
+        if hasattr(self, "_voice_input") and self._voice_input.is_recording():
+            self._stop_and_transcribe_mic()
+
+    def _stop_and_transcribe_mic(self) -> None:
+        self.popup.set_mic_state("transcribing")
+        lang = getattr(self._config, "voice_input_language", "auto")
+        self._voice_input.stop_and_transcribe_async(
+            language=lang,
+            model_size="small",
+            on_done=lambda res: QtCore.QMetaObject.invokeMethod(
+                self,
+                "_on_transcription_done",
+                QtCore.Qt.ConnectionType.QueuedConnection,
+                QtCore.Q_ARG(str, res.text),
+                QtCore.Q_ARG(str, res.error),
+                QtCore.Q_ARG(str, res.language),
+            ),
+        )
+
+    @QtCore.Slot(str, str, str)
+    def _on_transcription_done(self, text: str, error: str, detected_lang: str) -> None:
+        self.popup.set_mic_state("idle")
+        self.character.set_state("idle")
+        if error and not text:
+            self.popup.show_toast(error)
+            return
+        if text:
+            auto_send = bool(getattr(self._config, "voice_auto_send", False))
+            self.popup.insert_transcribed_text(text, auto_send=auto_send)
+            if detected_lang and not auto_send:
+                self.popup.show_toast(f"Transcribed ({detected_lang}) — Press Enter to send")
 
     def _reset_narrate_btn(self, btn: QtWidgets.QPushButton) -> None:
         try:
