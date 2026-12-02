@@ -9532,6 +9532,14 @@ def main() -> None:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
+    try:
+        import faulthandler
+        crash_log_path = chatbot.get_app_dir() / "companion_crash.log"
+        _crash_fp = open(crash_log_path, "a", encoding="utf-8")
+        faulthandler.enable(file=_crash_fp, all_threads=True)
+    except Exception:
+        pass
+
     parser = argparse.ArgumentParser(description="Always-On-Screen Desktop AI Character Companion")
     parser.add_argument("--provider", choices=list(chatbot.PROVIDER_SPECS.keys()), default=None)
     parser.add_argument("--model", default=None)

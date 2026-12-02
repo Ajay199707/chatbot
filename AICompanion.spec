@@ -1,18 +1,24 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller specification for the standalone AICompanion.exe Windows app."""
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 datas = [
     ('assets', 'assets'),
     ('static', 'static'),
 ]
 datas += collect_data_files('certifi')
+datas += collect_data_files('faster_whisper')
+datas += collect_data_files('_sounddevice_data')
+
+binaries = []
+binaries += collect_dynamic_libs('ctranslate2')
+binaries += collect_dynamic_libs('onnxruntime')
 
 a = Analysis(
     ['desktop_companion.py'],
     pathex=['.'],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=['chatbot', 'system_tools', 'api_tools', 'character_painters', 'task_manager', 'memory_manager', 'chat_sessions', 'voice_input', 'sounddevice', 'faster_whisper', 'certifi', 'edge_tts'],
     hookspath=[],

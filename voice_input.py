@@ -8,6 +8,7 @@ local English, Tamil, and multilingual transcription without external API keys.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import queue
 import re
 import threading
 import time
@@ -18,6 +19,33 @@ import numpy as np
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
+
+
+def _resolve_input_device(sd: Any) -> Optional[int]:
+    """Return default input device index, or first available microphone if default is -1."""
+    try:
+        default_in = sd.default.device[0] if sd.default.device else -1
+        if isinstance(default_in, int) and default_in >= 0:
+            return default_in
+    except Exception:
+        pass
+    try:
+        devices = sd.query_devices()
+        mic_candidates: List[int] = []
+        any_candidates: List[int] = []
+        for idx, dev in enumerate(devices):
+            if int(dev.get("max_input_channels", 0) or 0) > 0:
+                any_candidates.append(idx)
+                name = str(dev.get("name", "")).lower()
+                if "mic" in name or "headset" in name or "array" in name:
+                    mic_candidates.append(idx)
+        if mic_candidates:
+            return mic_candidates[0]
+        if any_candidates:
+            return any_candidates[0]
+    except Exception:
+        pass
+    return None
 
 
 @dataclass
@@ -88,13 +116,21 @@ class WhisperTranscriber:
         try:
             model = self._ensure_model(model_size=model_size)
             lang_arg = None if (not language or language == "auto") else language.strip().lower()
-            segments, info = model.transcribe(
-                audio_f32,
-                language=lang_arg,
-                beam_size=3,
-                vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 500},
-            )
+            try:
+                segments, info = model.transcribe(
+                    audio_f32,
+                    language=lang_arg,
+                    beam_size=3,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 500},
+                )
+            except Exception:
+                segments, info = model.transcribe(
+                    audio_f32,
+                    language=lang_arg,
+                    beam_size=3,
+                    vad_filter=False,
+                )
             parts = [seg.text.strip() for seg in segments if getattr(seg, "text", "").strip()]
             text = " ".join(parts).strip()
             detected_lang = str(getattr(info, "language", "") or "")
@@ -155,49 +191,71 @@ class VoiceInputManager:
         except ImportError:
             return "sounddevice package is not installed."
 
+        audio_q: "queue.Queue[np.ndarray]" = queue.Queue()
+
         def _callback(indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
-            if not self._recording or self._session_id != my_session:
-                return
-            chunk = indata[:, 0].copy()
-            with self._lock:
-                self._frames.append(chunk)
+            try:
+                audio_q.put_nowait(indata[:, 0].copy())
+            except Exception:
+                pass
 
-            # Compute normalized RMS level for UI feedback and silence detection
-            f32 = chunk.astype(np.float32) / 32768.0
-            rms = float(np.sqrt(np.mean(f32 * f32)))
-            now_cb = time.monotonic()
-            if rms > 0.012:
-                self._speech_detected = True
-                self._last_speech_time = now_cb
+        def _record_loop(stream_obj: Any) -> None:
+            try:
+                while self._recording and self._session_id == my_session:
+                    try:
+                        chunk = audio_q.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if not self._recording or self._session_id != my_session:
+                        break
+                    with self._lock:
+                        self._frames.append(chunk)
 
-            if on_level:
+                    f32 = chunk.astype(np.float32) / 32768.0
+                    rms = float(np.sqrt(np.mean(f32 * f32)))
+                    now_cb = time.monotonic()
+                    if rms > 0.012:
+                        self._speech_detected = True
+                        self._last_speech_time = now_cb
+
+                    if on_level:
+                        try:
+                            on_level(min(1.0, rms * 10.0))
+                        except Exception:
+                            pass
+
+                    elapsed = now_cb - self._start_time
+                    if elapsed >= max_duration or (
+                        self._speech_detected and (now_cb - self._last_speech_time) >= silence_timeout
+                    ):
+                        if on_auto_stop:
+                            try:
+                                on_auto_stop()
+                            except Exception:
+                                pass
+                        break
+            finally:
                 try:
-                    on_level(min(1.0, rms * 10.0))
+                    stream_obj.stop()
+                    stream_obj.close()
                 except Exception:
                     pass
 
-            elapsed = now_cb - self._start_time
-            if elapsed >= max_duration or (
-                self._speech_detected and (now_cb - self._last_speech_time) >= silence_timeout
-            ):
-                if on_auto_stop:
-                    try:
-                        on_auto_stop()
-                    except Exception:
-                        pass
-
         try:
+            dev_idx = _resolve_input_device(sd)
             stream = sd.InputStream(
                 samplerate=SAMPLE_RATE,
                 channels=CHANNELS,
                 dtype="int16",
                 blocksize=1600,  # 100ms chunks
+                device=dev_idx,
                 callback=_callback,
             )
             stream.start()
             with self._lock:
                 self._stream = stream
                 self._recording = True
+            threading.Thread(target=_record_loop, args=(stream,), daemon=True).start()
             return None
         except Exception as exc:
             return f"Microphone error: {exc}"
@@ -205,17 +263,9 @@ class VoiceInputManager:
     def _stop_stream(self) -> np.ndarray:
         with self._lock:
             self._recording = False
-            stream = self._stream
             self._stream = None
             frames = list(self._frames)
             self._frames = []
-
-        if stream is not None:
-            try:
-                stream.stop()
-                stream.close()
-            except Exception:
-                pass
 
         if not frames:
             return np.zeros((0,), dtype=np.int16)
@@ -395,45 +445,67 @@ class WakeWordListener:
                 with self._lock:
                     self._checking = False
 
-        def _callback(indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
-            if not self._running or self._paused or self._checking:
-                return
-            chunk = indata[:, 0].copy()
-            f32 = chunk.astype(np.float32) / 32768.0
-            rms = float(np.sqrt(np.mean(f32 * f32)))
-            now = time.monotonic()
+        audio_q: "queue.Queue[np.ndarray]" = queue.Queue()
 
-            if rms > 0.015:
-                if not self._in_speech:
-                    self._in_speech = True
-                    self._speech_start = now
-                    self._speech_frames = []
-                self._last_voice = now
-                self._speech_frames.append(chunk)
-            elif self._in_speech:
-                self._speech_frames.append(chunk)
-                silence_dur = now - self._last_voice
-                total_dur = now - self._speech_start
-                if silence_dur >= 0.65 or total_dur >= 3.2:
-                    pcm = np.concatenate(self._speech_frames, axis=0)
-                    self._speech_frames = []
-                    self._in_speech = False
-                    if len(pcm) >= int(SAMPLE_RATE * 0.35):
-                        self._checking = True
-                        threading.Thread(target=_eval_utterance, args=(pcm,), daemon=True).start()
+        def _callback(indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+            try:
+                audio_q.put_nowait(indata[:, 0].copy())
+            except Exception:
+                pass
+
+        def _listen_loop(stream_obj: Any) -> None:
+            try:
+                while self._running:
+                    try:
+                        chunk = audio_q.get(timeout=0.2)
+                    except queue.Empty:
+                        continue
+                    if not self._running or self._paused or self._checking:
+                        continue
+                    f32 = chunk.astype(np.float32) / 32768.0
+                    rms = float(np.sqrt(np.mean(f32 * f32)))
+                    now = time.monotonic()
+
+                    if rms > 0.015:
+                        if not self._in_speech:
+                            self._in_speech = True
+                            self._speech_start = now
+                            self._speech_frames = []
+                        self._last_voice = now
+                        self._speech_frames.append(chunk)
+                    elif self._in_speech:
+                        self._speech_frames.append(chunk)
+                        silence_dur = now - self._last_voice
+                        total_dur = now - self._speech_start
+                        if silence_dur >= 0.65 or total_dur >= 3.2:
+                            pcm = np.concatenate(self._speech_frames, axis=0)
+                            self._speech_frames = []
+                            self._in_speech = False
+                            if len(pcm) >= int(SAMPLE_RATE * 0.35):
+                                self._checking = True
+                                threading.Thread(target=_eval_utterance, args=(pcm,), daemon=True).start()
+            finally:
+                try:
+                    stream_obj.stop()
+                    stream_obj.close()
+                except Exception:
+                    pass
 
         try:
+            dev_idx = _resolve_input_device(sd)
             stream = sd.InputStream(
                 samplerate=SAMPLE_RATE,
                 channels=CHANNELS,
                 dtype="int16",
                 blocksize=1600,
+                device=dev_idx,
                 callback=_callback,
             )
             stream.start()
             with self._lock:
                 self._stream = stream
                 self._running = True
+            threading.Thread(target=_listen_loop, args=(stream,), daemon=True).start()
             return None
         except Exception as exc:
             return f"Wake-word mic error: {exc}"
@@ -442,13 +514,6 @@ class WakeWordListener:
         with self._lock:
             self._running = False
             self._paused = False
-            stream = self._stream
             self._stream = None
             self._speech_frames = []
             self._in_speech = False
-        if stream is not None:
-            try:
-                stream.stop()
-                stream.close()
-            except Exception:
-                pass
