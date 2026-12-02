@@ -99,3 +99,36 @@ def test_popup_has_mic_narration_bar_and_sessions_drawer():
     assert popup._mic_btn.text() == "🎙️"
     popup.insert_transcribed_text("Hello Lumi", auto_send=False)
     assert popup._input.toPlainText() == "Hello Lumi"
+
+    assert hasattr(popup, "_alexa_btn")
+    popup.set_alexa_mode_checked(True)
+    assert popup._alexa_btn.isChecked() is True
+    assert popup._alexa_btn.text() == "🟢"
+    popup.set_alexa_mode_checked(False)
+    assert popup._alexa_btn.isChecked() is False
+    assert popup._alexa_btn.text() == "🎧"
+
+
+def test_wake_word_matching_and_inline_command():
+    phrases = voice_input.build_wake_phrases("Lumi", "auto")
+    matched, cmd = voice_input.extract_wake_command("Hey Lumi, what is the weather today?", phrases)
+    assert matched is True
+    assert cmd == "what is the weather today?"
+
+    matched2, cmd2 = voice_input.extract_wake_command("Hey Lumi", phrases)
+    assert matched2 is True
+    assert cmd2 == ""
+
+    matched3, cmd3 = voice_input.extract_wake_command("Alexa set a timer for 5 minutes", phrases)
+    assert matched3 is True
+    assert cmd3 == "set a timer for 5 minutes"
+
+    matched4, _ = voice_input.extract_wake_command("Good morning everyone", phrases)
+    assert matched4 is False
+
+
+def test_system_media_control_validation():
+    import system_tools
+    res_bad = system_tools.media_control("invalid_action")
+    assert "Unknown media action" in res_bad
+    assert "media_control" in system_tools.SYSTEM_TOOL_FUNCTIONS

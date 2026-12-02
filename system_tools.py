@@ -1558,6 +1558,51 @@ def close_app(
 # TOOL SCHEMAS & DISPATCH
 # ============================================================
 
+_MEDIA_VK_CODES: Dict[str, int] = {
+    "volume_mute": 0xAD,
+    "mute": 0xAD,
+    "unmute": 0xAD,
+    "volume_down": 0xAE,
+    "volume_up": 0xAF,
+    "next_track": 0xB0,
+    "next": 0xB0,
+    "prev_track": 0xB1,
+    "previous": 0xB1,
+    "stop_media": 0xB2,
+    "play_pause": 0xB3,
+    "play": 0xB3,
+    "pause": 0xB3,
+}
+
+
+def media_control(
+    action: str,
+    steps: int = 3,
+    policy: Optional[SystemToolsPolicy] = None,
+) -> str:
+    """Send Windows media/volume virtual key commands (volume_up, volume_down, mute, play_pause, next_track, prev_track)."""
+    if sys.platform != "win32":
+        return "Media controls are currently supported on Windows only."
+    clean = re.sub(r"[\s\-]+", "_", (action or "").strip().lower())
+    vk = _MEDIA_VK_CODES.get(clean)
+    if vk is None:
+        return (
+            f"Unknown media action '{action}'. Supported: "
+            "volume_up, volume_down, mute, play_pause, next_track, prev_track."
+        )
+    repeat = max(1, min(15, int(steps or 1))) if clean in ("volume_up", "volume_down") else 1
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        KEYEVENTF_KEYUP = 0x0002
+        for _ in range(repeat):
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+        return f"Executed media control: {clean}" + (f" ({repeat} steps)" if repeat > 1 else "") + "."
+    except Exception as exc:
+        return f"Failed to execute media control '{clean}': {exc}"
+
+
 SYSTEM_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "search_files",
@@ -1729,6 +1774,25 @@ SYSTEM_TOOL_SPECS: List[Dict[str, Any]] = [
         },
         "required": ["target"],
         "fn": close_app,
+    },
+    {
+        "name": "media_control",
+        "description": (
+            "Control Windows system volume and media playback: 'volume_up', 'volume_down', 'mute', "
+            "'play_pause', 'next_track', 'prev_track'."
+        ),
+        "properties": {
+            "action": {
+                "type": "string",
+                "description": "One of: volume_up, volume_down, mute, play_pause, next_track, prev_track.",
+            },
+            "steps": {
+                "type": "integer",
+                "description": "Number of volume steps for volume_up/volume_down (default 3, max 15).",
+            },
+        },
+        "required": ["action"],
+        "fn": media_control,
     },
 ]
 

@@ -1155,6 +1155,9 @@ class CharacterConfig:
     tts_speed: float = 1.0
     voice_input_language: str = "auto"
     voice_auto_send: bool = False
+    alexa_mode_enabled: bool = False
+    alexa_wake_word: str = "auto"
+    alexa_follow_up_enabled: bool = True
     cricket_ticker_enabled: bool = True
     cricket_ticker_match_id: str = ""
     cricket_ticker_team_filter: str = ""
@@ -3279,6 +3282,7 @@ class ChatPopupWindow(QtWidgets.QWidget):
     session_renamed = QtCore.Signal(str, str)
     session_deleted = QtCore.Signal(str)
     session_search_changed = QtCore.Signal(str)
+    alexa_mode_toggled = QtCore.Signal(bool)
 
     def __init__(self, config: CharacterConfig):
         super().__init__(
@@ -3386,6 +3390,15 @@ class ChatPopupWindow(QtWidgets.QWidget):
         self._voice_btn.setText("🔊" if is_voice_on else "🔇")
         self._voice_btn.toggled.connect(self._on_voice_toggled)
         hbox.addWidget(self._voice_btn)
+
+        self._alexa_btn = QtWidgets.QPushButton("🎧")
+        self._alexa_btn.setCheckable(True)
+        self._alexa_btn.setFixedWidth(28)
+        is_alexa_on = bool(getattr(self._config, "alexa_mode_enabled", False))
+        self._alexa_btn.setChecked(is_alexa_on)
+        self._update_alexa_btn_style(is_alexa_on)
+        self._alexa_btn.toggled.connect(self._on_alexa_btn_toggled)
+        hbox.addWidget(self._alexa_btn)
 
         settings_btn = QtWidgets.QPushButton("Edit")
         settings_btn.setToolTip("Customize character name, size & persona")
@@ -3710,6 +3723,29 @@ class ChatPopupWindow(QtWidgets.QWidget):
     def _on_voice_toggled(self, checked: bool) -> None:
         self._voice_btn.setText("🔊" if checked else "🔇")
         self.voice_toggled.emit(checked)
+
+    def _update_alexa_btn_style(self, active: bool) -> None:
+        cname = getattr(self._config, "character_name", "Lumi") or "Lumi"
+        if active:
+            self._alexa_btn.setText("🟢")
+            self._alexa_btn.setToolTip(f"Alexa Hands-Free Mode ON (Say 'Hey {cname}' or 'Alexa')")
+            self._alexa_btn.setStyleSheet(
+                "QPushButton { background: rgba(16, 185, 129, 0.25); color: #34d399; border: 1px solid #10b981; border-radius: 6px; }"
+            )
+        else:
+            self._alexa_btn.setText("🎧")
+            self._alexa_btn.setToolTip(f"Enable Alexa Hands-Free Mode (Say 'Hey {cname}')")
+            self._alexa_btn.setStyleSheet("")
+
+    def _on_alexa_btn_toggled(self, checked: bool) -> None:
+        self._update_alexa_btn_style(checked)
+        self.alexa_mode_toggled.emit(checked)
+
+    def set_alexa_mode_checked(self, active: bool) -> None:
+        self._alexa_btn.blockSignals(True)
+        self._alexa_btn.setChecked(active)
+        self._update_alexa_btn_style(active)
+        self._alexa_btn.blockSignals(False)
 
     def _on_chats_drawer_toggled(self, checked: bool) -> None:
         self._sessions_drawer.setVisible(checked)
@@ -5135,7 +5171,7 @@ class SettingsDialog(QtWidgets.QDialog):
         screen = QtGui.QGuiApplication.primaryScreen()
         avail = screen.availableGeometry() if screen else QtCore.QRect(0, 0, 1280, 800)
         target_w = min(720, max(640, avail.width() - 80))
-        target_h = min(740, max(680, avail.height() - 40))
+        target_h = min(790, max(720, avail.height() - 40))
         self.resize(target_w, target_h)
 
         self._config = CharacterConfig(**asdict(config))
@@ -5618,6 +5654,18 @@ class SettingsDialog(QtWidgets.QDialog):
         self._voice_auto_send_chk.setChecked(bool(getattr(self._config, "voice_auto_send", False)))
         mic_row.addWidget(self._voice_auto_send_chk)
         wake_layout.addLayout(mic_row)
+
+        alexa_row = QtWidgets.QHBoxLayout()
+        alexa_row.setSpacing(8)
+        self._alexa_mode_chk = QtWidgets.QCheckBox("Hands-Free Alexa Mode (Wake Word)")
+        self._alexa_mode_chk.setChecked(bool(getattr(self._config, "alexa_mode_enabled", False)))
+        alexa_row.addWidget(self._alexa_mode_chk)
+        alexa_row.addWidget(QtWidgets.QLabel("Wake Word:"))
+        self._alexa_wake_edit = QtWidgets.QLineEdit()
+        self._alexa_wake_edit.setPlaceholderText("auto (e.g. 'Hey Lumi' / 'Alexa')")
+        self._alexa_wake_edit.setText(getattr(self._config, "alexa_wake_word", "auto"))
+        alexa_row.addWidget(self._alexa_wake_edit, 1)
+        wake_layout.addLayout(alexa_row)
 
         self._cricket_ticker_chk = QtWidgets.QCheckBox(
             "Show Docked Live Cricket Score Ticker beside character"
@@ -6256,6 +6304,10 @@ class SettingsDialog(QtWidgets.QDialog):
             self._config.voice_input_language = self._voice_lang_combo.currentData() or "auto"
         if hasattr(self, "_voice_auto_send_chk"):
             self._config.voice_auto_send = self._voice_auto_send_chk.isChecked()
+        if hasattr(self, "_alexa_mode_chk"):
+            self._config.alexa_mode_enabled = self._alexa_mode_chk.isChecked()
+        if hasattr(self, "_alexa_wake_edit"):
+            self._config.alexa_wake_word = self._alexa_wake_edit.text().strip() or "auto"
         if hasattr(self, "_cricket_ticker_chk"):
             self._config.cricket_ticker_enabled = self._cricket_ticker_chk.isChecked()
         if hasattr(self, "_cricket_team_edit"):
@@ -7915,6 +7967,9 @@ class DesktopCompanionApp(QtCore.QObject):
         self._active_narrate_btn: Optional[QtWidgets.QPushButton] = None
         self._prompt_requested_narration: bool = False
         self._voice_input = voice_input.VoiceInputManager(model_size="small")
+        self._wake_listener = voice_input.WakeWordListener(model_size="tiny")
+        self._alexa_reply_pending: bool = False
+        self._alexa_followup_mode: bool = False
         self._session_manager = chat_sessions.ChatSessionManager(
             _resolve_history_file().parent / "chat_sessions",
             legacy_history_file=_resolve_history_file(),
@@ -7984,9 +8039,12 @@ class DesktopCompanionApp(QtCore.QObject):
         self.popup.session_renamed.connect(self._on_session_renamed)
         self.popup.session_deleted.connect(self._on_session_deleted)
         self.popup.session_search_changed.connect(self._on_session_search_changed)
+        self.popup.alexa_mode_toggled.connect(self.toggle_alexa_mode)
 
         self._mic_shortcut = QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Shift+M"), self.popup)
         self._mic_shortcut.activated.connect(self._on_mic_toggled)
+        if getattr(config, "alexa_mode_enabled", False):
+            QtCore.QTimer.singleShot(1500, lambda: self.toggle_alexa_mode(True, silent=True))
 
         # Alert popup & tasks dialog
         self._alert_popup: Optional[AlertNotificationPopup] = None
@@ -8588,6 +8646,8 @@ class DesktopCompanionApp(QtCore.QObject):
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             keys_changed = dlg.apply_system_changes()
             self._apply_updated_config(dlg.updated_config(), refresh_keys=keys_changed)
+            if hasattr(self, "_wake_listener"):
+                self.toggle_alexa_mode(bool(getattr(self._config, "alexa_mode_enabled", False)), silent=True)
             self.character.set_state("happy")
             self.character.show_speech_bubble(f"Updated! I'm {self._config.character_name}.")
 
@@ -8989,10 +9049,16 @@ class DesktopCompanionApp(QtCore.QObject):
         should_narrate = (
             getattr(self._config, "tts_enabled", True)
             and bool(final_text)
-            and (self._prompt_requested_narration or getattr(self._config, "tts_auto_narrate", False))
+            and (
+                self._prompt_requested_narration
+                or self._alexa_reply_pending
+                or getattr(self._config, "tts_auto_narrate", False)
+            )
         )
         self._prompt_requested_narration = False
         if should_narrate and hasattr(self, "_tts_manager"):
+            if hasattr(self, "_wake_listener"):
+                self._wake_listener.pause()
             self._tts_manager.speak(
                 final_text,
                 character_id=getattr(self._config, "character_id", "lumi"),
@@ -9064,6 +9130,31 @@ class DesktopCompanionApp(QtCore.QObject):
         if self._active_narrate_btn is not None:
             self._reset_narrate_btn(self._active_narrate_btn)
             self._active_narrate_btn = None
+        if self._alexa_reply_pending:
+            self._alexa_reply_pending = False
+            if (
+                getattr(self._config, "alexa_mode_enabled", False)
+                and getattr(self._config, "alexa_follow_up_enabled", True)
+                and hasattr(self, "_voice_input")
+                and not self._voice_input.is_recording()
+            ):
+                if hasattr(self, "_wake_listener"):
+                    self._wake_listener.pause()
+                self._alexa_followup_mode = True
+                err = self._voice_input.start_recording(
+                    silence_timeout=1.6,
+                    max_duration=6.5,
+                    on_auto_stop=lambda: QtCore.QMetaObject.invokeMethod(
+                        self, "_on_mic_auto_stop", QtCore.Qt.ConnectionType.QueuedConnection
+                    ),
+                )
+                if not err:
+                    self.popup.set_mic_state("listening")
+                    self.popup.set_status("Listening for follow-up...")
+                    return
+                self._alexa_followup_mode = False
+        if getattr(self._config, "alexa_mode_enabled", False) and hasattr(self, "_wake_listener"):
+            self._wake_listener.resume()
 
     def _on_narrate_pause_toggled(self) -> None:
         if not hasattr(self, "_tts_manager") or not self._tts_manager.is_speaking():
@@ -9098,6 +9189,9 @@ class DesktopCompanionApp(QtCore.QObject):
         if hasattr(self, "_tts_manager") and self._tts_manager.is_speaking():
             self._on_narrate_stop_requested()
 
+        if hasattr(self, "_wake_listener") and self._wake_listener.is_running():
+            self._wake_listener.pause()
+
         err = self._voice_input.start_recording(
             on_auto_stop=lambda: QtCore.QMetaObject.invokeMethod(
                 self, "_on_mic_auto_stop", QtCore.Qt.ConnectionType.QueuedConnection
@@ -9105,9 +9199,97 @@ class DesktopCompanionApp(QtCore.QObject):
         )
         if err:
             self.popup.show_toast(err)
+            if getattr(self._config, "alexa_mode_enabled", False) and hasattr(self, "_wake_listener"):
+                self._wake_listener.resume()
             return
         self.popup.set_mic_state("listening")
         self.character.set_state("thinking")
+
+    def toggle_alexa_mode(self, enabled: bool, silent: bool = False) -> None:
+        self._config.alexa_mode_enabled = bool(enabled)
+        self._config.save()
+        if hasattr(self, "popup"):
+            self.popup.set_alexa_mode_checked(bool(enabled))
+        if not hasattr(self, "_wake_listener"):
+            return
+        if enabled:
+            phrases = voice_input.build_wake_phrases(
+                getattr(self._config, "character_name", "Lumi"),
+                getattr(self._config, "alexa_wake_word", "auto"),
+            )
+            err = self._wake_listener.start(
+                phrases,
+                on_wake=lambda cmd: QtCore.QMetaObject.invokeMethod(
+                    self,
+                    "_on_wake_word_detected",
+                    QtCore.Qt.ConnectionType.QueuedConnection,
+                    QtCore.Q_ARG(str, cmd),
+                ),
+            )
+            if err:
+                self._config.alexa_mode_enabled = False
+                self._config.save()
+                self.popup.set_alexa_mode_checked(False)
+                if not silent:
+                    self.popup.show_toast(err)
+                return
+            if not silent:
+                cname = getattr(self._config, "character_name", "Lumi") or "Lumi"
+                self.popup.show_toast(f"Alexa Mode ON — Say 'Hey {cname}' or 'Alexa'")
+                self.character.show_speech_bubble(f"🎧 Listening for 'Hey {cname}'!", duration_ms=3500)
+        else:
+            self._wake_listener.stop()
+            self._alexa_reply_pending = False
+            self._alexa_followup_mode = False
+            if not silent:
+                self.popup.show_toast("Alexa Mode OFF")
+
+    @staticmethod
+    def _play_wake_chime() -> None:
+        if sys.platform != "win32":
+            return
+        def _beep():
+            try:
+                import winsound
+                winsound.Beep(784, 70)
+                winsound.Beep(1046, 100)
+            except Exception:
+                pass
+        threading.Thread(target=_beep, daemon=True).start()
+
+    @QtCore.Slot(str)
+    def _on_wake_word_detected(self, inline_command: str) -> None:
+        if hasattr(self, "_tts_manager") and self._tts_manager.is_speaking():
+            self._on_narrate_stop_requested()
+        if hasattr(self, "_wake_listener"):
+            self._wake_listener.pause()
+        self._play_wake_chime()
+        self.character.show()
+        self.character.set_state("thinking")
+
+        cmd = (inline_command or "").strip()
+        if cmd:
+            self._alexa_reply_pending = True
+            self.character.show_speech_bubble(f"🎙️ {cmd[:60]}", duration_ms=3000)
+            self.send_user_message(cmd)
+            return
+
+        self.character.show_speech_bubble("🎙️ Yes? Listening...", duration_ms=4000)
+        self._alexa_followup_mode = True
+        err = self._voice_input.start_recording(
+            silence_timeout=1.8,
+            max_duration=30.0,
+            on_auto_stop=lambda: QtCore.QMetaObject.invokeMethod(
+                self, "_on_mic_auto_stop", QtCore.Qt.ConnectionType.QueuedConnection
+            ),
+        )
+        if err:
+            self._alexa_followup_mode = False
+            self.popup.show_toast(err)
+            if getattr(self._config, "alexa_mode_enabled", False):
+                self._wake_listener.resume()
+            return
+        self.popup.set_mic_state("listening")
 
     @QtCore.Slot()
     def _on_mic_auto_stop(self) -> None:
@@ -9134,14 +9316,30 @@ class DesktopCompanionApp(QtCore.QObject):
     def _on_transcription_done(self, text: str, error: str, detected_lang: str) -> None:
         self.popup.set_mic_state("idle")
         self.character.set_state("idle")
+        was_alexa = bool(getattr(self, "_alexa_followup_mode", False))
+        self._alexa_followup_mode = False
+
+        if was_alexa:
+            if text:
+                self._alexa_reply_pending = True
+                self.send_user_message(text)
+                return
+            if getattr(self._config, "alexa_mode_enabled", False) and hasattr(self, "_wake_listener"):
+                self._wake_listener.resume()
+            return
+
         if error and not text:
             self.popup.show_toast(error)
+            if getattr(self._config, "alexa_mode_enabled", False) and hasattr(self, "_wake_listener"):
+                self._wake_listener.resume()
             return
         if text:
             auto_send = bool(getattr(self._config, "voice_auto_send", False))
             self.popup.insert_transcribed_text(text, auto_send=auto_send)
             if detected_lang and not auto_send:
                 self.popup.show_toast(f"Transcribed ({detected_lang}) — Press Enter to send")
+        if getattr(self._config, "alexa_mode_enabled", False) and hasattr(self, "_wake_listener"):
+            self._wake_listener.resume()
 
     def _reset_narrate_btn(self, btn: QtWidgets.QPushButton) -> None:
         try:
@@ -9258,6 +9456,10 @@ class DesktopCompanionApp(QtCore.QObject):
             self.cricket_ticker.close()
         if hasattr(self, "_tts_manager"):
             self._tts_manager.stop()
+        if hasattr(self, "_wake_listener"):
+            self._wake_listener.stop()
+        if hasattr(self, "_voice_input"):
+            self._voice_input.cancel()
         if self._startup_wake_timer is not None:
             self._startup_wake_timer.stop()
         self.wakeup_bubble._hide_timer.stop()
