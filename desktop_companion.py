@@ -2124,7 +2124,6 @@ class CharacterWidget(QtWidgets.QWidget):
         self._blinking = False
         self._next_blink_ticks = 90
         self._happy_ticks = 0
-        self._action_ticks = 0
         self._look_x = 0.0
         self._look_y = 0.0
         self._drag_origin: Optional[QtCore.QPoint] = None
@@ -2193,37 +2192,8 @@ class CharacterWidget(QtWidgets.QWidget):
 
     def set_state(self, state: str) -> None:
         self._state = state
-        self._action_ticks = 0
         if state == "happy":
             self._happy_ticks = 32
-        self.update()
-
-    def perform_action(self, action: str, duration_ms: int = 0) -> None:
-        """Trigger a character-specific movement/emote (dance, play, think, sleep, sit, jump, idle)."""
-        clean = (action or "idle").strip().lower()
-        if clean == "think":
-            clean = "thinking"
-        default_durations = {
-            "jump": 1400,
-            "dance": 8500,
-            "play": 8500,
-            "thinking": 5000,
-            "happy": 1200,
-        }
-        dur = duration_ms if duration_ms > 0 else default_durations.get(clean, 0)
-        self._state = clean
-        self._happy_ticks = 0
-        self._action_ticks = max(1, dur // 33) if dur > 0 else 0
-        labels = {
-            "dance": "💃 Dancing!",
-            "play": "🎮 Let's play!",
-            "thinking": "🤔 Thinking...",
-            "sleep": "😴 Zzz...",
-            "sit": "🪑 Taking a seat.",
-            "jump": "🦘 Boing!",
-        }
-        if clean in labels:
-            self.show_speech_bubble(labels[clean], duration_ms=2200)
         self.update()
 
     def show_speech_bubble(self, text: str, duration_ms: int = 4500) -> None:
@@ -2239,10 +2209,6 @@ class CharacterWidget(QtWidgets.QWidget):
         if self._happy_ticks > 0:
             self._happy_ticks -= 1
             if self._happy_ticks == 0 and self._state == "happy":
-                self._state = "idle"
-        if self._action_ticks > 0:
-            self._action_ticks -= 1
-            if self._action_ticks == 0 and self._state not in ("talking", "idle"):
                 self._state = "idle"
         if self._speech_ticks > 0:
             self._speech_ticks -= 1
@@ -2487,20 +2453,6 @@ class CharacterWidget(QtWidgets.QWidget):
             "QMenu::item:selected{background:#2563eb;}"
         )
         act_chat = menu.addAction(f"Chat with {self._config.character_name}")
-        actions_menu = menu.addMenu("🎭 Actions & Emotes")
-        for act_id, act_label in [
-            ("dance", "💃 Dance"),
-            ("play", "🎮 Play"),
-            ("thinking", "🤔 Think"),
-            ("sit", "🪑 Sit"),
-            ("sleep", "😴 Sleep"),
-            ("jump", "🦘 Jump"),
-            ("idle", "✨ Idle / Wake Up"),
-        ]:
-            ea = actions_menu.addAction(act_label)
-            ea.setCheckable(True)
-            ea.setChecked(self._state == act_id)
-            ea.triggered.connect(lambda _=False, a=act_id: self.perform_action(a))
         act_snip = menu.addAction("📸 Snip Screen & Ask AI (Ctrl+Shift+S)")
         act_pomodoro = menu.addAction("🍅 Pomodoro Focus Timer...")
         act_greet = menu.addAction("Greet Me / Daily Topics")
@@ -8997,25 +8949,6 @@ class DesktopCompanionApp(QtCore.QObject):
             return
 
         low = (prompt or "").lower()
-        # Check for direct movement/emote commands (chat or Alexa voice)
-        if not images and len(low.split()) <= 6:
-            action_map = [
-                (("dance", "do a dance", "start dancing"), "dance"),
-                (("jump", "do a jump", "leap"), "jump"),
-                (("go to sleep", "sleep", "take a nap"), "sleep"),
-                (("sit down", "sit"), "sit"),
-                (("play with me", "play around", "let's play", "play"), "play"),
-                (("think", "thinking pose"), "thinking"),
-                (("wake up", "stand up", "stop dancing", "idle"), "idle"),
-            ]
-            for keywords, act_name in action_map:
-                if any(re.search(rf"\b{re.escape(k)}\b", low) for k in keywords):
-                    self.character.perform_action(act_name)
-                    self.popup.add_user_message(prompt)
-                    self.popup.add_assistant_message(f"*{self._config.character_name} performs: **{act_name}**!*")
-                    self._save_chat_history()
-                    return
-
         narration_triggers = [
             "narrate", "read aloud", "speak this", "speak out", "read this",
             "speak aloud", "read it to me", "say it out loud", "voice this",

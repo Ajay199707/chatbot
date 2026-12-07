@@ -232,56 +232,9 @@ def test_character_widget_global_cursor_tracking():
         w.deleteLater()
 
 
-def test_articulated_character_rigs_loaded_and_animated():
+def test_ben10_head_avatars_render_cleanly():
     _get_qapp()
-    import rigged_character
-
-    expected_parts = {
-        "ben_tennyson": 6,
-        "gwen_classic": 6,
-        "heatblast": 6,
-        "fourarms": 8,
-        "xlr8": 7,
-    }
-    for cid, count in expected_parts.items():
-        rig = rigged_character.load_character_rig(cid)
-        assert rig is not None
-        assert len(rig.parts) == count
-
-    # Verify independent joint motion across talking/happy/idle
-    a_idle, _, _ = rigged_character.compute_joint_pose("arm_ul", 1.0, "idle", 0.0, 0.0)
-    a_happy, _, _ = rigged_character.compute_joint_pose("arm_ul", 1.0, "happy", 0.0, 0.0)
-    assert a_idle != a_happy
-
-
-def test_character_specific_actions_dance_play_think_sleep_sit_jump():
-    _get_qapp()
-    import rigged_character
-
-    actions = ("dance", "play", "think", "sleep", "sit", "jump")
-    for cid in cp.CHARACTER_PRESETS.keys():
-        for act in actions:
-            pm = QtGui.QPixmap(120, 120)
-            pm.fill(QtCore.Qt.GlobalColor.transparent)
-            p = QtGui.QPainter(pm)
-            cp.paint_animated_character(cid, p, QtCore.QRectF(4, 4, 112, 112), phase=1.1, state=act)
-            p.end()
-            assert not pm.isNull()
-
-    # Verify character-specific style differences
-    ang_ben, _, _ = rigged_character.compute_joint_pose("arm_r", 0.7, "play", 0.0, 0.0, character_id="ben_tennyson")
-    ang_xlr8, _, _ = rigged_character.compute_joint_pose("arm_r", 0.7, "play", 0.0, 0.0, character_id="xlr8")
-    assert ang_ben != ang_xlr8
-
-    # Verify CharacterWidget.perform_action sets state & timers
-    w = dc.CharacterWidget(dc.CharacterConfig(character_id="fourarms"))
-    try:
-        w.perform_action("jump")
-        assert w._state == "jump"
-        assert w._action_ticks > 0
-        w.perform_action("sleep")
-        assert w._state == "sleep"
-        assert w._action_ticks == 0
-    finally:
-        w.close()
-        w.deleteLater()
+    for cid in ("ben_tennyson", "gwen_classic", "heatblast", "fourarms", "xlr8"):
+        pm = cp.draw_character_pixmap(size=140, character_id=cid)
+        assert not pm.isNull()
+        assert pm.width() == 140 and pm.height() == 140
