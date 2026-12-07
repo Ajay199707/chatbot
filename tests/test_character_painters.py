@@ -242,11 +242,12 @@ def test_ben10_head_avatars_render_cleanly():
         assert not pm.isNull()
         assert pm.width() == 140 and pm.height() == 140
 
-        # Verify cursor tracking & blinking/talking states render cleanly
+        # Verify cursor tracking & blinking/talking/thinking/happy states render cleanly
         for st, blink, lx, ly in (
             ("idle", False, -1.0, 0.0),
             ("talking", False, 1.0, -0.5),
-            ("idle", True, 0.0, 0.0),
+            ("thinking", True, 0.0, 0.0),
+            ("happy", False, 0.2, -0.2),
         ):
             frame = QtGui.QPixmap(140, 140)
             frame.fill(QtCore.Qt.GlobalColor.transparent)
@@ -254,3 +255,15 @@ def test_ben10_head_avatars_render_cleanly():
             cp.paint_animated_character(cid, p, QtCore.QRectF(4, 4, 132, 132), phase=1.2, state=st, blinking=blink, look_x=lx, look_y=ly)
             p.end()
             assert not frame.isNull()
+
+    # Verify smooth progressive blink ramping
+    head_animator._SMOOTH_BLINK["ben_tennyson"] = 0.0
+    b1 = head_animator._update_smooth_blink("ben_tennyson", True)
+    b2 = head_animator._update_smooth_blink("ben_tennyson", True)
+    assert 0.0 < b1 < b2 <= 1.0
+
+    # Verify idle micro-saccades vs active cursor tracking
+    sx_idle, _ = head_animator._compute_micro_saccade(1.4, 0.0, 0.0)
+    sx_active, sy_active = head_animator._compute_micro_saccade(1.4, 0.8, 0.5)
+    assert sx_idle != 0.0
+    assert (sx_active, sy_active) == (0.0, 0.0)
