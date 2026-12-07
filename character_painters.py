@@ -15,6 +15,8 @@ from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+import rigged_character
+
 
 @dataclass
 class CharacterPreset:
@@ -2008,8 +2010,23 @@ def paint_animated_character(
     look_x: float = 0.0,
     look_y: float = 0.0,
 ) -> None:
-    """Paint the specified character inside `bounds` (bundled high-res sprite or vector fallback)."""
+    """Paint the specified character inside `bounds` (articulated rig -> bundled sprite -> vector fallback)."""
     cid = str(character_id or "lumi").strip().lower()
+    rig = rigged_character.load_character_rig(cid)
+    if rig is not None:
+        _paint_ground_shadow(p, bounds)
+        preset = get_character_preset(cid)
+        rigged_character.paint_rigged_character(
+            rig,
+            p,
+            bounds,
+            phase=phase,
+            state=state,
+            look_x=look_x,
+            look_y=look_y,
+            accent_color=preset.accent_color,
+        )
+        return
     bundled_pm = _get_bundled_avatar_pixmap(cid)
     if bundled_pm is not None:
         _paint_bundled_sprite(cid, bundled_pm, p, bounds, phase, state, look_x, look_y)

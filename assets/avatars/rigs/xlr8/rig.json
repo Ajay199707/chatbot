@@ -1,0 +1,104 @@
+{
+  "character_id": "xlr8",
+  "canvas_size": 512,
+  "parts": [
+    {
+      "name": "tail",
+      "kind": "tail",
+      "parent": "torso",
+      "file": "tail.png",
+      "anchor": [
+        268,
+        276
+      ],
+      "pivot": [
+        250,
+        120
+      ]
+    },
+    {
+      "name": "leg_l",
+      "kind": "leg_l",
+      "parent": "torso",
+      "file": "leg_l.png",
+      "anchor": [
+        262,
+        308
+      ],
+      "pivot": [
+        160,
+        -11
+      ]
+    },
+    {
+      "name": "leg_r",
+      "kind": "leg_r",
+      "parent": "torso",
+      "file": "leg_r.png",
+      "anchor": [
+        342,
+        314
+      ],
+      "pivot": [
+        28,
+        26
+      ]
+    },
+    {
+      "name": "arm_l",
+      "kind": "arm_l",
+      "parent": "torso",
+      "file": "arm_l.png",
+      "anchor": [
+        322,
+        184
+      ],
+      "pivot": [
+        79,
+        26
+      ]
+    },
+    {
+      "name": "arm_r",
+      "kind": "arm_r",
+      "parent": "torso",
+      "file": "arm_r.png",
+      "anchor": [
+        404,
+        182
+      ],
+      "pivot": [
+        21,
+        29
+      ]
+    },
+    {
+      "name": "torso",
+      "kind": "torso",
+      "parent": "",
+      "file": "torso.png",
+      "anchor": [
+        346,
+        225
+      ],
+      "pivot": [
+        80,
+        87
+      ]
+    },
+    {
+      "name": "head",
+      "kind": "head",
+      "parent": "torso",
+      "file": "head.png",
+      "anchor": [
+        388,
+        146
+      ],
+      "pivot": [
+        42,
+        125
+      ]
+    }
+  ]
+}

@@ -230,3 +230,25 @@ def test_character_widget_global_cursor_tracking():
     finally:
         w.close()
         w.deleteLater()
+
+
+def test_articulated_character_rigs_loaded_and_animated():
+    _get_qapp()
+    import rigged_character
+
+    expected_parts = {
+        "ben_tennyson": 6,
+        "gwen_classic": 6,
+        "heatblast": 6,
+        "fourarms": 8,
+        "xlr8": 7,
+    }
+    for cid, count in expected_parts.items():
+        rig = rigged_character.load_character_rig(cid)
+        assert rig is not None
+        assert len(rig.parts) == count
+
+    # Verify independent joint motion across talking/happy/idle
+    a_idle, _, _ = rigged_character.compute_joint_pose("arm_ul", 1.0, "idle", 0.0, 0.0)
+    a_happy, _, _ = rigged_character.compute_joint_pose("arm_ul", 1.0, "happy", 0.0, 0.0)
+    assert a_idle != a_happy
