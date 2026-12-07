@@ -252,3 +252,36 @@ def test_articulated_character_rigs_loaded_and_animated():
     a_idle, _, _ = rigged_character.compute_joint_pose("arm_ul", 1.0, "idle", 0.0, 0.0)
     a_happy, _, _ = rigged_character.compute_joint_pose("arm_ul", 1.0, "happy", 0.0, 0.0)
     assert a_idle != a_happy
+
+
+def test_character_specific_actions_dance_play_think_sleep_sit_jump():
+    _get_qapp()
+    import rigged_character
+
+    actions = ("dance", "play", "think", "sleep", "sit", "jump")
+    for cid in cp.CHARACTER_PRESETS.keys():
+        for act in actions:
+            pm = QtGui.QPixmap(120, 120)
+            pm.fill(QtCore.Qt.GlobalColor.transparent)
+            p = QtGui.QPainter(pm)
+            cp.paint_animated_character(cid, p, QtCore.QRectF(4, 4, 112, 112), phase=1.1, state=act)
+            p.end()
+            assert not pm.isNull()
+
+    # Verify character-specific style differences
+    ang_ben, _, _ = rigged_character.compute_joint_pose("arm_r", 0.7, "play", 0.0, 0.0, character_id="ben_tennyson")
+    ang_xlr8, _, _ = rigged_character.compute_joint_pose("arm_r", 0.7, "play", 0.0, 0.0, character_id="xlr8")
+    assert ang_ben != ang_xlr8
+
+    # Verify CharacterWidget.perform_action sets state & timers
+    w = dc.CharacterWidget(dc.CharacterConfig(character_id="fourarms"))
+    try:
+        w.perform_action("jump")
+        assert w._state == "jump"
+        assert w._action_ticks > 0
+        w.perform_action("sleep")
+        assert w._state == "sleep"
+        assert w._action_ticks == 0
+    finally:
+        w.close()
+        w.deleteLater()

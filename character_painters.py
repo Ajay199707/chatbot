@@ -2000,6 +2000,67 @@ def _paint_bundled_sprite(
     p.restore()
 
 
+def _paint_vector_with_action(
+    painter_fn,
+    cid: str,
+    p: QtGui.QPainter,
+    bounds: QtCore.QRectF,
+    phase: float,
+    state: str,
+    blinking: bool,
+    look_x: float,
+    look_y: float,
+) -> None:
+    """Apply dance/play/think/sleep/sit/jump motion & VFX to vector characters."""
+    act = (state or "idle").strip().lower()
+    if act == "think":
+        act = "thinking"
+    w = bounds.width()
+    h = bounds.height()
+    cx = bounds.center().x()
+    cy = bounds.center().y()
+
+    dx, dy, rot = 0.0, 0.0, 0.0
+    eff_state = act
+    eff_blink = blinking
+
+    if act == "dance":
+        dx = math.sin(phase * 1.9) * w * 0.035
+        dy = -abs(math.sin(phase * 3.8)) * h * 0.055
+        rot = math.sin(phase * 3.8) * 6.5
+        eff_state = "happy"
+    elif act == "play":
+        dx = math.sin(phase * 2.5) * w * 0.05
+        dy = -abs(math.sin(phase * 4.5)) * h * 0.05
+        rot = math.sin(phase * 4.5) * 8.0
+        eff_state = "happy"
+    elif act == "sit":
+        dy = h * 0.08
+        rot = math.sin(phase * 0.7) * 1.5
+        eff_state = "idle"
+    elif act == "sleep":
+        dy = h * 0.05 + math.sin(phase * 0.5) * h * 0.015
+        rot = 4.0
+        eff_blink = True
+        eff_state = "idle"
+    elif act == "jump":
+        leap = abs(math.sin(phase * 2.8))
+        dy = -leap * h * 0.14
+        rot = math.sin(phase * 2.8) * 4.0
+        eff_state = "happy"
+
+    p.save()
+    if dx or dy or rot:
+        p.translate(cx + dx, cy + dy)
+        p.rotate(rot)
+        p.translate(-cx, -cy)
+    painter_fn(p, bounds, phase, eff_state, eff_blink, look_x, look_y)
+    p.restore()
+
+    if act in ("sleep", "play", "dance"):
+        rigged_character._paint_action_vfx(cid, p, bounds, phase, act)
+
+
 def paint_animated_character(
     character_id: str,
     p: QtGui.QPainter,
@@ -2032,7 +2093,7 @@ def paint_animated_character(
         _paint_bundled_sprite(cid, bundled_pm, p, bounds, phase, state, look_x, look_y)
         return
     painter = _PAINTER_MAP.get(cid, _paint_cute_pet)
-    painter(p, bounds, phase, state, blinking, look_x, look_y)
+    _paint_vector_with_action(painter, cid, p, bounds, phase, state, blinking, look_x, look_y)
 
 
 def draw_character_pixmap(
