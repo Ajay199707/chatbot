@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -1922,6 +1923,80 @@ _PAINTER_MAP = {
     "cyber_aria": _paint_cyber_aria,
 }
 
+_BUNDLED_SPRITE_CACHE: Dict[str, Optional[QtGui.QPixmap]] = {}
+
+
+def _get_bundled_avatar_pixmap(cid: str) -> Optional[QtGui.QPixmap]:
+    """Load and cache bundled high-detail avatar PNG from assets/avatars/<cid>.png if present."""
+    if cid in _BUNDLED_SPRITE_CACHE:
+        return _BUNDLED_SPRITE_CACHE[cid]
+
+    candidates = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "assets" / "avatars" / f"{cid}.png")
+    candidates.append(Path(__file__).resolve().parent / "assets" / "avatars" / f"{cid}.png")
+
+    for path in candidates:
+        if path.is_file():
+            pm = QtGui.QPixmap(str(path))
+            if not pm.isNull():
+                _BUNDLED_SPRITE_CACHE[cid] = pm
+                return pm
+
+    _BUNDLED_SPRITE_CACHE[cid] = None
+    return None
+
+
+def _paint_bundled_sprite(
+    cid: str,
+    pm: QtGui.QPixmap,
+    p: QtGui.QPainter,
+    bounds: QtCore.QRectF,
+    phase: float,
+    state: str,
+    look_x: float,
+    look_y: float,
+) -> None:
+    """Render a bundled high-res character sprite with live breathing, tilt, and state aura."""
+    w = bounds.width()
+    h = bounds.height()
+    cx = bounds.center().x()
+    cy = bounds.center().y()
+
+    # Ground shadow
+    bob = math.sin(phase) * (h * 0.016)
+    if state == "talking":
+        bob -= abs(math.sin(phase * 3.0)) * (h * 0.022)
+    elif state == "happy":
+        bob -= abs(math.sin(phase * 2.5)) * (h * 0.028)
+
+    _paint_ground_shadow(p, bounds)
+
+    # Subtle character-colored aura when talking/thinking/happy
+    if state in ("talking", "thinking", "happy"):
+        preset = get_character_preset(cid)
+        aura_col = QtGui.QColor(preset.accent_color)
+        aura_alpha = int(55 + 30 * abs(math.sin(phase * 2.4)))
+        aura_col.setAlpha(aura_alpha)
+        grad = QtGui.QRadialGradient(QtCore.QPointF(cx, cy + bob), max(w, h) * 0.46)
+        grad.setColorAt(0.0, aura_col)
+        grad.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
+        p.save()
+        p.setPen(QtCore.Qt.PenStyle.NoPen)
+        p.setBrush(grad)
+        p.drawEllipse(QtCore.QPointF(cx, cy + bob), w * 0.46, h * 0.46)
+        p.restore()
+
+    p.save()
+    p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.translate(cx + look_x * (w * 0.025), cy + bob + look_y * (h * 0.018))
+    p.rotate(look_x * 2.8)
+    draw_w = w * 0.94
+    draw_h = h * 0.94
+    target_rect = QtCore.QRectF(-draw_w / 2.0, -draw_h / 2.0, draw_w, draw_h)
+    p.drawPixmap(target_rect, pm, QtCore.QRectF(pm.rect()))
+    p.restore()
+
 
 def paint_animated_character(
     character_id: str,
@@ -1933,8 +2008,12 @@ def paint_animated_character(
     look_x: float = 0.0,
     look_y: float = 0.0,
 ) -> None:
-    """Paint the specified character vector inside `bounds`."""
+    """Paint the specified character inside `bounds` (bundled high-res sprite or vector fallback)."""
     cid = str(character_id or "lumi").strip().lower()
+    bundled_pm = _get_bundled_avatar_pixmap(cid)
+    if bundled_pm is not None:
+        _paint_bundled_sprite(cid, bundled_pm, p, bounds, phase, state, look_x, look_y)
+        return
     painter = _PAINTER_MAP.get(cid, _paint_cute_pet)
     painter(p, bounds, phase, state, blinking, look_x, look_y)
 
