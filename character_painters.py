@@ -2010,11 +2010,11 @@ def paint_animated_character(
     look_x: float = 0.0,
     look_y: float = 0.0,
 ) -> None:
-    """Paint the specified character inside `bounds` (head-portrait sprite or vector fallback)."""
+    """Paint the specified character inside `bounds` (living Ben 10 head-portrait or original animated vector)."""
     cid = str(character_id or "lumi").strip().lower()
-    bundled_pm = _get_bundled_avatar_pixmap(cid)
-    if bundled_pm is not None:
-        if cid in head_animator.HEAD_PROFILES:
+    if cid in head_animator.HEAD_PROFILES:
+        bundled_pm = _get_bundled_avatar_pixmap(cid)
+        if bundled_pm is not None:
             _paint_ground_shadow(p, bounds)
             preset = get_character_preset(cid)
             head_animator.paint_living_head(
@@ -2030,8 +2030,6 @@ def paint_animated_character(
                 accent_color=preset.accent_color,
             )
             return
-        _paint_bundled_sprite(cid, bundled_pm, p, bounds, phase, state, look_x, look_y)
-        return
     painter = _PAINTER_MAP.get(cid, _paint_cute_pet)
     painter(p, bounds, phase, state, blinking, look_x, look_y)
 
