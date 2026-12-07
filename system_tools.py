@@ -841,13 +841,66 @@ def list_directory(
     return f"{summary}\n" + "\n".join(capped) + suffix
 
 
+def _extract_docx_text(resolved: Path) -> str:
+    """Extract paragraphs and tables from a .docx Word document."""
+    try:
+        import docx
+        doc = docx.Document(str(resolved))
+        parts: List[str] = []
+        for para in doc.paragraphs:
+            txt = (para.text or "").strip()
+            if txt:
+                parts.append(txt)
+        for table in doc.tables:
+            for row in table.rows:
+                cells = [" ".join((cell.text or "").split()) for cell in row.cells]
+                if any(cells):
+                    parts.append(" | ".join(cells))
+        if parts:
+            return "\n".join(parts)
+    except ImportError:
+        pass
+    except Exception as exc:
+        raise OSError(f"Failed to parse .docx: {exc}") from exc
+
+    # Fallback: built-in zipfile + XML extraction (zero external dependencies)
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    with zipfile.ZipFile(resolved, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            return ""
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    paragraphs: List[str] = []
+    for p_elem in root.iter(f"{ns}p"):
+        texts = [t.text for t in p_elem.iter(f"{ns}t") if t.text]
+        line = "".join(texts).strip()
+        if line:
+            paragraphs.append(line)
+    return "\n".join(paragraphs)
+
+
+def _extract_pdf_text(resolved: Path) -> str:
+    """Extract text from a PDF document using pypdf."""
+    import pypdf
+    reader = pypdf.PdfReader(str(resolved))
+    pages: List[str] = []
+    for idx, page in enumerate(reader.pages, start=1):
+        txt = (page.extract_text() or "").strip()
+        if txt:
+            pages.append(f"--- Page {idx} ---\n{txt}")
+    return "\n\n".join(pages)
+
+
 def read_text_file(
     path: str,
     max_lines: int = DEFAULT_READ_MAX_LINES,
     *,
     policy: SystemToolsPolicy,
 ) -> str:
-    """Read a text/code file preview inside allowed folders."""
+    """Read a text, code, Word (.docx), or PDF (.pdf) file preview inside allowed folders."""
     resolved, err = _validate_path(path, policy, allow_root_itself=True)
     if err:
         return f"Error: {err}"
@@ -859,6 +912,35 @@ def read_text_file(
         cap = max(1, min(400, int(max_lines)))
     except (TypeError, ValueError):
         cap = DEFAULT_READ_MAX_LINES
+
+    ext = resolved.suffix.lower()
+    if ext == ".docx":
+        try:
+            text = _extract_docx_text(resolved)
+        except Exception as exc:
+            return f"Error reading Word document '{resolved.name}': {exc}"
+        if not text.strip():
+            return f"File: {resolved} (Word Document)\n[Document appears to be empty or contains only images]"
+        lines = text.splitlines()
+        doc_cap = max(cap, 300)
+        truncated = len(lines) > doc_cap
+        body = "\n".join(lines[:doc_cap])
+        note = "\n[Truncated preview]" if truncated else ""
+        return f"File: {resolved} (Word Document)\n{body}{note}"
+
+    if ext == ".pdf":
+        try:
+            text = _extract_pdf_text(resolved)
+        except Exception as exc:
+            return f"Error reading PDF document '{resolved.name}': {exc}"
+        if not text.strip():
+            return f"File: {resolved} (PDF Document)\n[No extractable text found — PDF may be scanned images]"
+        lines = text.splitlines()
+        doc_cap = max(cap, 300)
+        truncated = len(lines) > doc_cap
+        body = "\n".join(lines[:doc_cap])
+        note = "\n[Truncated preview]" if truncated else ""
+        return f"File: {resolved} (PDF Document)\n{body}{note}"
 
     try:
         raw = resolved.read_bytes()[:MAX_READ_BYTES]
@@ -1639,7 +1721,7 @@ SYSTEM_TOOL_SPECS: List[Dict[str, Any]] = [
     },
     {
         "name": "read_text_file",
-        "description": "Read a text, Markdown, JSON, CSV, log, or source-code file from an allowed folder.",
+        "description": "Read a text, Markdown, JSON, CSV, log, source-code, Word (.docx), or PDF (.pdf) file from an allowed folder.",
         "properties": {
             "path": {"type": "string", "description": "Path to the file to read."},
         },

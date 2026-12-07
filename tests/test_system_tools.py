@@ -635,3 +635,25 @@ def test_list_running_apps_and_close_app_confirmation_and_guardrails(tmp_path):
     if sys.platform == "win32":
         real_procs = system_tools._list_running_processes_win32()
         assert isinstance(real_procs, list) and len(real_procs) > 5
+
+
+def test_read_docx_document(tmp_path):
+    import docx
+
+    doc_path = tmp_path / "project_notes.docx"
+    d = docx.Document()
+    d.add_heading("Project Summary", level=1)
+    d.add_paragraph("First paragraph with important details.")
+    tbl = d.add_table(rows=2, cols=2)
+    tbl.cell(0, 0).text = "Task"
+    tbl.cell(0, 1).text = "Status"
+    tbl.cell(1, 0).text = "Read DOCX"
+    tbl.cell(1, 1).text = "Done"
+    d.save(str(doc_path))
+
+    policy = _make_policy(tmp_path)
+    out = system_tools.read_text_file(str(doc_path), policy=policy)
+    assert "Word Document" in out
+    assert "Project Summary" in out
+    assert "First paragraph with important details." in out
+    assert "Read DOCX | Done" in out
