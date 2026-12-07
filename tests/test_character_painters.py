@@ -234,7 +234,23 @@ def test_character_widget_global_cursor_tracking():
 
 def test_ben10_head_avatars_render_cleanly():
     _get_qapp()
+    import head_animator
+
     for cid in ("ben_tennyson", "gwen_classic", "heatblast", "fourarms", "xlr8"):
+        assert cid in head_animator.HEAD_PROFILES
         pm = cp.draw_character_pixmap(size=140, character_id=cid)
         assert not pm.isNull()
         assert pm.width() == 140 and pm.height() == 140
+
+        # Verify cursor tracking & blinking/talking states render cleanly
+        for st, blink, lx, ly in (
+            ("idle", False, -1.0, 0.0),
+            ("talking", False, 1.0, -0.5),
+            ("idle", True, 0.0, 0.0),
+        ):
+            frame = QtGui.QPixmap(140, 140)
+            frame.fill(QtCore.Qt.GlobalColor.transparent)
+            p = QtGui.QPainter(frame)
+            cp.paint_animated_character(cid, p, QtCore.QRectF(4, 4, 132, 132), phase=1.2, state=st, blinking=blink, look_x=lx, look_y=ly)
+            p.end()
+            assert not frame.isNull()

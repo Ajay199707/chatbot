@@ -15,6 +15,8 @@ from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+import head_animator
+
 
 @dataclass
 class CharacterPreset:
@@ -2012,6 +2014,22 @@ def paint_animated_character(
     cid = str(character_id or "lumi").strip().lower()
     bundled_pm = _get_bundled_avatar_pixmap(cid)
     if bundled_pm is not None:
+        if cid in head_animator.HEAD_PROFILES:
+            _paint_ground_shadow(p, bounds)
+            preset = get_character_preset(cid)
+            head_animator.paint_living_head(
+                cid,
+                bundled_pm,
+                p,
+                bounds,
+                phase=phase,
+                state=state,
+                blinking=blinking,
+                look_x=look_x,
+                look_y=look_y,
+                accent_color=preset.accent_color,
+            )
+            return
         _paint_bundled_sprite(cid, bundled_pm, p, bounds, phase, state, look_x, look_y)
         return
     painter = _PAINTER_MAP.get(cid, _paint_cute_pet)
